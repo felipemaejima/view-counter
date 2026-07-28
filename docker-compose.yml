@@ -1,0 +1,81 @@
+# Ambiente de desenvolvimento do contador de visualizações.
+#
+#   postgres  -> banco (fonte de verdade / persistência)
+#   redis     -> contador em memória (caminho quente)
+#   api       -> app 1: incrementa o contador (HINCRBY no Redis)
+#   worker    -> app 2: drena o Redis e persiste no Postgres (eventual consistency)
+
+# Configuração comum às duas aplicações (imagem, deps, volumes, env).
+x-app-base: &app-base
+  build: .
+  image: viewcounter-app:dev
+  restart: unless-stopped
+  env_file: .env
+  environment:
+    # Dentro da rede do compose, os hosts são os nomes dos serviços.
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: 5432
+    REDIS_HOST: redis
+    REDIS_PORT: 6379
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  volumes:
+    # Bind mounts para hot reload (tsx watch).
+    - ./src:/app/src
+    - ./package.json:/app/package.json
+    - ./tsconfig.json:/app/tsconfig.json
+    # Volume anônimo: preserva o node_modules instalado na imagem.
+    - /app/node_modules
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-viewcounter}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-viewcounter}
+      POSTGRES_DB: ${POSTGRES_DB:-viewcounter}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-viewcounter} -d ${POSTGRES_DB:-viewcounter}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    <<: *app-base
+    command: npm run dev:api
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      API_PORT: 3000
+    ports:
+      - "${API_PORT:-3000}:3000"
+
+  worker:
+    <<: *app-base
+    command: npm run dev:worker
+
+volumes:
+  pgdata:
+  redisdata:
